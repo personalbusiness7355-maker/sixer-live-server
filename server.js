@@ -12,7 +12,7 @@ const http = require('http'), fs = require('fs'), path = require('path'), crypto
 const { getMatches, getBBB } = require('./matches');
 const PORT = process.env.PORT || 3000, ADMIN_KEY = process.env.ADMIN_KEY || '';
 const DB = path.join(__dirname, 'data.json');
-const UPDATE_DEFAULTS = { latestVersion: '5.4', latestVersionCode: 21, downloadUrl: 'https://personalbusiness7355-maker.github.io/sixer-live-download/SixerLive-v5.4-NEW.apk', updateMessage: '', forceUpdate: false };
+const UPDATE_DEFAULTS = { latestVersion: '5.5', latestVersionCode: 22, downloadUrl: 'https://personalbusiness7355-maker.github.io/sixer-live-download/SixerLive-v5.5-NEW.apk', updateMessage: '', forceUpdate: false };
 let db = { config: { phase: 1, ads: false, premium: false, news: [], announcement: '', announcementMeta: null, announcements: [], ...UPDATE_DEFAULTS }, users: [] };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB, 'utf8'))); } catch (e) {}
 if (!Array.isArray(db.users)) db.users = [];
@@ -117,7 +117,7 @@ http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   if (req.method === 'OPTIONS') return send(res, 200, { ok: true });
   if (u.pathname === '/' || u.pathname === '/health')
-    return send(res, 200, { ok: true, app: 'Sixer Live Server', version: 7, accounts: true, inAppUpdate: true, users: db.users.length, phase: db.config.phase, resetPassword: true, notifications: true, matches: true, bbb: true });
+    return send(res, 200, { ok: true, app: 'Sixer Live Server', version: 8, accounts: true, inAppUpdate: true, users: db.users.length, phase: db.config.phase, resetPassword: true, notifications: true, matches: true, bbb: true });
   if (u.pathname === '/config' && req.method === 'GET') return send(res, 200, db.config);
   if (u.pathname === '/config' && req.method === 'POST') {
     if (!isAdmin(req)) return send(res, 401, { error: 'admin key required' });

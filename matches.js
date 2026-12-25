@@ -248,7 +248,14 @@ function mergeMatches(lists) {
     if (!m || !m.teams || !m.teams[0] || !m.teams[1]) continue;
     if (/^tba$/i.test(m.teams[0]) || /^tba$/i.test(m.teams[1])) continue;
     const k = dedupeKey(m);
-    const prev = byKey.get(k) || byId.get(m.id);
+    let prev = byKey.get(k) || byId.get(m.id);
+    if (!prev) { // same teams, start times within 36h = same match (UTC vs local date slice)
+      const tk = (m.teams || []).map(teamSlug).sort().join('|'), tm = Date.parse(m.date || '');
+      for (const q of byKey.values()) {
+        if ((q.teams || []).map(teamSlug).sort().join('|') === tk && tm && Date.parse(q.date || '') &&
+            Math.abs(tm - Date.parse(q.date)) < 36 * 3600000) { prev = q; break; }
+      }
+    }
     if (!prev || richness(m) > richness(prev)) {
       if (prev) { byKey.delete(dedupeKey(prev)); byId.delete(prev.id); }
       byKey.set(k, m); byId.set(m.id, m);
@@ -276,7 +283,10 @@ async function getMatches(force) {
       liveCache = { at: now, data: h.events, series: h.series };
     } catch (e) { /* keep stale live cache */ }
   }
-  if (force || now - fixturesCache.at > FIXTURES_TTL || !fixturesCache.data.length) {
+  const nearStart = fixturesCache.data.some(m => { const t = Date.parse(m.date || '');
+    return t && !m.ended && t - now <= 3 * 3600000 && now - t <= 14 * 3600000; });
+  const fxTtl = nearStart ? 10 * 60000 : FIXTURES_TTL;
+  if (force || now - fixturesCache.at > fxTtl || !fixturesCache.data.length) {
     const searched = await espnSearchSeries().catch(() => []);
     const seriesList = KNOWN_SERIES.concat(liveCache.series || [], searched);
     const [espnFx, sdbFx, cdFx] = await Promise.all([
@@ -284,7 +294,9 @@ async function getMatches(force) {
       sportsDbFixtures(14).catch(() => []),
       cricketDataCurrent().catch(() => []),
     ]);
-    const merged = mergeMatches([espnFx, sdbFx, cdFx]).filter(m => inWindow(m, now));
+    const retained = fixturesCache.data.filter(m => { const t = Date.parse(m.date || '');
+      return t && !m.ended && t <= now + 2 * 3600000 && now - t <= 14 * 3600000; });
+    const merged = mergeMatches([espnFx, sdbFx, cdFx, retained]).filter(m => inWindow(m, now));
     if (merged.length) fixturesCache = { at: now, data: merged };
     if (espnFx.length) sources.push('espn');
     if (sdbFx.length) sources.push('sportsdb');
