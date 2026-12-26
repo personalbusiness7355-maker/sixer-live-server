@@ -66,9 +66,20 @@ function normEspnEvent(e, seriesName, seriesId) {
   const teams = comps.map(x => cleanTeam((x.team || {}).displayName || (x.team || {}).name || ''));
   if (!teams[0] || !teams[1]) return null;
   const score = [];
+  const session = (c.status || {}).session || '';
+  const reviews = comps.map(x => {
+    const rv = ((x.linescores || [])[0] || {}).reviews || null;
+    return rv ? { left: rv.remaining, successful: rv.successful, unsuccessful: rv.unsuccessful } : null;
+  });
   comps.forEach((x, i) => {
     (x.linescores || []).filter(l => l && l.isBatting).forEach(l => {
-      score.push({ inning: teams[i] + ' Innings', r: l.runs, w: l.wickets, o: l.overs });
+      const cats = ((l.statistics || {}).categories || [])[0], sv = {};
+      ((cats && cats.stats) || []).forEach(z => { sv[z.name] = z.value; });
+      const pship = (l.partnerships || []).slice(-1)[0];
+      score.push({ inning: teams[i] + ' Innings', r: l.runs, w: l.wickets, o: normOvers(l.overs), session,
+        ovRem: sv.remainingOvers !== '' && sv.remainingOvers !== undefined ? sv.remainingOvers : null,
+        pship: pship ? pship.runs + ' (' + (pship.batsmen || []).reduce((a, b) => a + (+b.balls || 0), 0) + ')' : null,
+        reviews });
     });
   });
   const st = (c.status || {}).type || {};
@@ -256,9 +267,20 @@ function mergeMatches(lists) {
             Math.abs(tm - Date.parse(q.date)) < 36 * 3600000) { prev = q; break; }
       }
     }
-    if (!prev || richness(m) > richness(prev)) {
-      if (prev) { byKey.delete(dedupeKey(prev)); byId.delete(prev.id); }
-      byKey.set(k, m); byId.set(m.id, m);
+    if (!prev) { byKey.set(k, m); byId.set(m.id, m); }
+    else {
+      // Richer identity wins, fresher score/status overlays it, so a stale
+      // fixture score never hides the live header score.
+      const ballsOf = x => (x.score || []).reduce((a, z) => {
+        const p = String(z.o || '0').split('.'); return a + (+p[0] || 0) * 6 + (+p[1] || 0); }, 0);
+      const win = richness(m) > richness(prev) ? m : prev, lose = win === m ? prev : m;
+      if (ballsOf(lose) > ballsOf(win)) {
+        win.score = lose.score; win.status = lose.status;
+        win.started = lose.started || win.started; win.ended = lose.ended;
+      }
+      if (!win.espnSeries && lose.espnSeries) { win.espnSeries = lose.espnSeries; win.espnEvent = lose.espnEvent; }
+      byKey.delete(dedupeKey(prev)); byId.delete(prev.id);
+      byKey.set(dedupeKey(win), win); byId.set(win.id, win);
     }
   }
   return [...byKey.values()];
@@ -272,7 +294,7 @@ function inWindow(m, now) {
 // ---------- caches ----------
 let fixturesCache = { at: 0, data: [] };
 let liveCache = { at: 0, data: [], series: [] };
-const FIXTURES_TTL = 6 * 3600000, LIVE_TTL = 120000;
+const FIXTURES_TTL = 6 * 3600000, LIVE_TTL = 30000; // live header 30s (was 2min)
 
 async function getMatches(force) {
   const now = Date.now();
@@ -285,7 +307,7 @@ async function getMatches(force) {
   }
   const nearStart = fixturesCache.data.some(m => { const t = Date.parse(m.date || '');
     return t && !m.ended && t - now <= 3 * 3600000 && now - t <= 14 * 3600000; });
-  const fxTtl = nearStart ? 10 * 60000 : FIXTURES_TTL;
+  const fxTtl = nearStart ? 90000 : FIXTURES_TTL; // near/live fixtures 90s (was 10min)
   if (force || now - fixturesCache.at > fxTtl || !fixturesCache.data.length) {
     const searched = await espnSearchSeries().catch(() => []);
     const seriesList = KNOWN_SERIES.concat(liveCache.series || [], searched);
@@ -319,35 +341,59 @@ async function getMatches(force) {
 // the app accumulates by key across polls. Cached 15s here and shared by
 // every phone; the app falls back to calling ESPN directly until this
 // server version is deployed.
+function normOvers(o){const p=String(o||'0').split('.');const b=(+p[0]||0)*6+(+p[1]||0);return Math.floor(b/6)+'.'+(b%6)}
 function parseEspnSummary(j) {
   const comp = (((j.header || {}).competitions) || [])[0] || {};
   const comps = (comp.competitors || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
   const teams = comps.map(x => cleanTeam((x.team || {}).displayName || (x.team || {}).name || ''));
   const score = [];
+  const session = (comp.status || {}).session || '';
+  const reviews = comps.map(x => {
+    const rv = ((x.linescores || [])[0] || {}).reviews || null;
+    return rv ? { left: rv.remaining, successful: rv.successful, unsuccessful: rv.unsuccessful } : null;
+  });
   comps.forEach((x, i) => {
     (x.linescores || []).filter(l => l && l.isBatting).forEach(l => {
-      score.push({ inning: teams[i] + ' Innings', r: l.runs, w: l.wickets, o: l.overs });
+      const cats = ((l.statistics || {}).categories || [])[0], sv = {};
+      ((cats && cats.stats) || []).forEach(z => { sv[z.name] = z.value; });
+      const pship = (l.partnerships || []).slice(-1)[0];
+      score.push({ inning: teams[i] + ' Innings', r: l.runs, w: l.wickets, o: normOvers(l.overs), session,
+        ovRem: sv.remainingOvers !== '' && sv.remainingOvers !== undefined ? sv.remainingOvers : null,
+        pship: pship ? pship.runs + ' (' + (pship.batsmen || []).reduce((a, b) => a + (+b.balls || 0), 0) + ')' : null,
+        reviews });
     });
   });
   const st = (comp.status || {}).type || {};
+  const homeId = (((comps.find(x => x.homeAway === 'home') || comps[0] || {}).team) || {}).id;
   const balls = Object.values(comp.commentaries || {}).map(c => {
     const short = String(c.shortText || '');
     const ov = c.over || {};
+    const ts = String((c.team && String(c.team.id) === String(homeId)) ? (c.homeScore || '') : (c.awayScore || '')).match(/(\d+)\/(\d+)/);
     return {
       key: 'e' + (c.period || 1) + '-' + c.id,
-      seq: c.sequence || 0,
+      seq: c.sequence || 0, period: c.period || 1,
+      teamRuns: ts ? +ts[1] : null, teamWkts: ts ? +ts[2] : null,
+      overComplete: !!ov.complete,
+      otherBowler: ((c.otherBowler || {}).athlete || {}).displayName || '',
       over: ov.number ? ov.number - 1 : Math.floor(parseFloat(ov.actual || 0)),
       ball: ov.ball || 1,
       overLabel: String(ov.actual !== undefined ? ov.actual : ((ov.number ? ov.number - 1 : 0) + '.' + (ov.ball || 1))),
       batsman: ((c.batsman || {}).athlete || {}).displayName || '',
       bowler: ((c.bowler || {}).athlete || {}).displayName || '',
       runs: c.scoreValue !== undefined ? c.scoreValue : 0,
-      extra: /wide/i.test(short) ? 'wide' : (/no ball/i.test(short) ? 'no ball' : ''),
+      extra: /leg bye/i.test(short) ? 'leg bye' : (/bye/i.test(short) ? 'bye' : (/wide/i.test(short) ? 'wide' : (/no ball/i.test(short) ? 'no ball' : ''))),
       wicket: !!((c.dismissal || {}).dismissal) || /,\s*OUT\b/i.test(short),
-      commentary: decode(c.text || short),
+      commentary: decode(c.text || short).replace(/<[^>]+>/g, ''),
       shortText: short,
       batRuns: (c.batsman || {}).totalRuns,
       batBalls: (c.batsman || {}).faced,
+      batFours: (c.batsman || {}).fours, batSixes: (c.batsman || {}).sixes,
+      dismissalText: decode(((c.dismissal || {}).text) || ''),
+      otherBatsman: ((c.otherBatsman || {}).athlete || {}).displayName || '',
+      otherRuns: (c.otherBatsman || {}).totalRuns, otherBalls: (c.otherBatsman || {}).faced,
+      otherFours: (c.otherBatsman || {}).fours, otherSixes: (c.otherBatsman || {}).sixes,
+      bowlOvers: (c.bowler || {}).overs, bowlRuns: (c.bowler || {}).conceded,
+      bowlWkts: (c.bowler || {}).wickets,
     };
   }).sort((a, b) => a.seq - b.seq);
   const cards = {};
@@ -379,20 +425,27 @@ function parseEspnSummary(j) {
   };
 }
 const bbbCache = new Map(); // "series:event" -> {at, data}
-const BBB_TTL = 15000;
+const bbbInflight = new Map();
+const BBB_TTL = 1000; // 2s shared cache: with 3.5s app polling (and the app
+// racing ESPN direct) worst case is a few seconds, not a full ball.
 async function getBBB(series, event) {
   if (!/^\d+$/.test(String(series)) || !/^\d+$/.test(String(event)))
     throw new Error('numeric series and event required');
   const k = series + ':' + event;
   const hit = bbbCache.get(k);
   if (hit && Date.now() - hit.at < BBB_TTL) return hit.data;
-  const j = await getJSON(
-    `https://site.api.espn.com/apis/site/v2/sports/cricket/${series}/summary?event=${event}`, 20000);
-  const data = parseEspnSummary(j);
-  data.at = Date.now();
-  bbbCache.set(k, { at: Date.now(), data });
-  if (bbbCache.size > 64) bbbCache.delete(bbbCache.keys().next().value);
-  return data;
+  if (bbbInflight.has(k)) return bbbInflight.get(k);
+  const job = (async () => {
+    const j = await getJSON(
+      `https://site.api.espn.com/apis/site/v2/sports/cricket/${series}/summary?event=${event}`, 10000);
+    const data = parseEspnSummary(j);
+    data.at = Date.now();
+    bbbCache.set(k, { at: Date.now(), data });
+    if (bbbCache.size > 64) bbbCache.delete(bbbCache.keys().next().value);
+    return data;
+  })();
+  bbbInflight.set(k, job);
+  try { return await job; } finally { bbbInflight.delete(k); }
 }
 
 module.exports = { getMatches, getBBB, parseEspnSummary, mergeMatches, dedupeKey, normEspnEvent, cleanTeam };
